@@ -5,8 +5,9 @@ A diagnostic records what was expected, what was observed, which input is affect
 and what the user can do next. Reports retain that evidence as JSON and provide a
 short explanation for people reading pipeline output.
 
-The package targets PyPI and Python 3.10 or newer. Once released, install it with
-`uv add aind-diagnostics`. For development, use `uv sync` in this checkout.
+Install from PyPI with `uv add aind-diagnostics`. The package requires Python
+3.10 or newer and Pydantic 2.10 or newer. For development, use `uv sync` in this
+checkout.
 
 ```python
 from aind_diagnostics import Diagnostic, DiagnosticError, DiagnosticReport

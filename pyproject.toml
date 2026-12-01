@@ -16,7 +16,7 @@ readme = "README.md"
 version = "0.2.0"
 
 dependencies = [
-    "pydantic>=2.10,<3",
+    "pydantic>=2.10",
     "typing-extensions>=4.12",
 ]
 
