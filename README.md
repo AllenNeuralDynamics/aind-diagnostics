@@ -1,0 +1,72 @@
+# AIND diagnostics
+
+`aind-diagnostics` gives Python libraries a common way to explain failed checks.
+A diagnostic records what was expected, what was observed, which input is affected,
+and what the user can do next. Reports retain that evidence as JSON and provide a
+short explanation for people reading pipeline output.
+
+The package targets PyPI and Python 3.10 or newer. Once released, install it with
+`uv add aind-diagnostics`. For development, use `uv sync` in this checkout.
+
+```python
+from aind_diagnostics import Diagnostic, DiagnosticError, DiagnosticReport
+
+missing = Diagnostic(
+    code="input.collection_absent",
+    message="The requested collection was not found.",
+    expected="A recorded collection named ProbeA.",
+    observed={"available_collections": ["ProbeB", "ProbeC"]},
+    subject={"asset": "recording-123", "collection": "ProbeA"},
+    next_step="Check the collection name against the recording metadata.",
+)
+report = DiagnosticReport(diagnostics=(missing,), facts={"inputs_inspected": 1})
+print(report.render())
+payload = report.to_dict()
+# Stop an operation while retaining evidence for the execution host:
+raise DiagnosticError(report)
+```
+
+## Reports and causes
+
+Each diagnostic has a stable `id`, a `code`, a severity (`error`, `warning`, or
+`info`), and an outcome. Use `failed` for an observed unmet expectation, `unknown`
+when inspection could not establish the answer, `unsupported` for a known case
+that the software cannot handle, and `blocked` when another failed check prevented
+evaluation. A blocked diagnostic links to its prerequisites through `caused_by`.
+
+Construct a report containing both causes and consequences. Reports reject
+repeated IDs, missing references, and cycles. Their text groups root causes and
+lists affected inputs; their JSON retains every diagnostic. `diagnostic.updated(...)`
+validates changes and recomputes the ID when evidence changes. Pydantic's
+`model_copy(update=...)` skips validation and should not be used for this purpose.
+
+One report holds up to 2,000 diagnostics. A generated explanation is at most
+12,000 characters; an explanation supplied by a producer can be up to 16,000.
+Larger sets of checks should be split into reports for separate work units.
+
+The wire format has its own `schema_version`, currently `1.0.0`, independent of
+the package release. `validate_report(payload)` validates incoming JSON, preserves
+the producer's summary, and accepts diagnostic codes it has never seen. Generate
+the schema with `DiagnosticReport.model_json_schema()`.
+
+`subject`, `observed`, `evidence`, and `facts` contain JSON values. Their domain
+meaning belongs to the library producing them. For example, an ephys library
+defines what constitutes a valid recording; this package validates the report
+structure and its causal graph. Display summaries are bounded; full evidence
+remains in the report. URL queries are redacted before identity calculation and
+serialization. Producers must omit credentials in other forms themselves.
+
+## Integration
+
+Scientific libraries depend only on this package and Pydantic. Execution hosts
+can catch `DiagnosticError` or inspect an exception's `diagnostic_report`
+attribute. `ReportedFailure` carries a validated report received from another
+process. `combined_report` provides a display aggregate; keep individual worker
+reports when facts with the same key refer to different jobs.
+
+Code Ocean report files and exception rendering belong in
+`aind-code-ocean-pipeline-utils[diagnostics]`. Fetching reports from remote
+computations belongs in `aind-codeocean-dispatch[diagnostics]`. Neither is a
+dependency of this package.
+
+Development and validation commands are in [CONTRIBUTING.md](CONTRIBUTING.md).
