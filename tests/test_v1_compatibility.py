@@ -79,7 +79,8 @@ def test_errors_precede_warnings_and_annotation_locations_remain_visible():
         }
     )
     text = DiagnosticReport(diagnostics=(warning, error)).render()
-    assert text.index("annotations.json") < text.index("Affected (1): ProbeA")
+    assert text.index("annotations.json") < text.index("  - ProbeA")
+    assert text.index("ERROR:") < text.index("WARNING:")
     assert "Track1" in text
     assert "histology_track_id" in text
 

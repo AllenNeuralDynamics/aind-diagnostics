@@ -27,6 +27,24 @@ payload = report.to_dict()
 raise DiagnosticError(report)
 ```
 
+The generated explanation puts each affected input on its own line and ends
+with the next action:
+
+```text
+ERROR: The requested collection was not found.
+Diagnostic code: input.collection_absent
+Affected (1):
+  - recording-123/ProbeA
+Expected: A recorded collection named ProbeA.
+Available collections: ProbeB, ProbeC
+Next step: Check the collection name against the recording metadata.
+```
+
+This is plain text, so it also works in saved reports and captured logs. A host
+can wrap it for its console using Rich or another renderer. Print developer
+tracebacks and routine progress first, then finish with the report so the
+explanation and next action remain visible at the end of the log.
+
 ## Reports and causes
 
 Each diagnostic has a stable `id`, a `code`, a severity (`error`, `warning`, or

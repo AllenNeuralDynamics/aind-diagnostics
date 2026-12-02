@@ -119,3 +119,42 @@ def test_render_groups_locations_and_bounds_console_text():
     assert len(report.to_dict()["diagnostics"]) == 10
     entries = tuple(diagnostic(observed={"detail": str(index) * 1000}) for index in range(100))
     assert len(DiagnosticReport(diagnostics=entries).render()) <= 12000
+
+
+def test_render_gives_each_affected_row_its_own_line_and_ends_with_action():
+    entries = tuple(diagnostic(subject={"row": index, "collection": "ProbeA"}) for index in (10, 11))
+    text = DiagnosticReport(diagnostics=entries).render()
+    assert text == (
+        "ERROR: The requested input is absent.\n"
+        "Diagnostic code: input.missing\n"
+        "Affected (2):\n"
+        "  - ProbeA row 10\n"
+        "  - ProbeA row 11\n"
+        "Expected: One matching input.\n"
+        "Available: ProbeB\n"
+        "Next step: Check the requested collection."
+    )
+
+
+@pytest.mark.parametrize(
+    "observed,expected",
+    [
+        ({"available": ["ProbeB", "ProbeC"]}, "Available: ProbeB, ProbeC"),
+        ({"available": []}, "Available: (none)"),
+        ({"detail": "Access denied"}, "Detail: Access denied"),
+        ({"count": 0}, "Count: 0"),
+        ({"enabled": False}, "Enabled: false"),
+        ({"detail": {"name": "input"}}, 'Detail: {"name": "input"}'),
+    ],
+)
+def test_render_preserves_observation_meaning_without_unnecessary_json(observed, expected):
+    report = DiagnosticReport(diagnostics=(diagnostic(observed=observed),))
+    assert expected in report.render()
+    assert report.to_dict()["diagnostics"][0]["observed"] == observed
+
+
+def test_render_marks_truncated_observations_and_retains_full_evidence():
+    detail = "x" * 1000
+    report = DiagnosticReport(diagnostics=(diagnostic(observed={"detail": detail}),))
+    assert "... (see full diagnostic report)" in report.render()
+    assert report.diagnostics[0].observed["detail"] == detail

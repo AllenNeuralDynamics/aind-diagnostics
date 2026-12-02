@@ -162,20 +162,32 @@ def _render(diagnostics: tuple[Diagnostic, ...]) -> str:
     priority = {"error": 0, "warning": 1, "info": 2}
     for entries in sorted(groups.values(), key=lambda items: priority[items[0].severity]):
         first = entries[0]
-        lines.append(f"{first.message} [{first.code}]")
+        lines.append(f"{first.severity.upper()}: {first.message}")
+        lines.append(f"Diagnostic code: {first.code}")
         subjects = sorted({_subject(entry.subject) for entry in entries})
-        lines.append(f"Affected ({len(subjects)}): " + "; ".join(subjects[:5]))
+        lines.append(f"Affected ({len(subjects)}):")
+        lines.extend(f"  - {subject}" for subject in subjects[:5])
         if len(subjects) > 5:
             lines.append(f"  and {len(subjects) - 5} more; see full diagnostics.")
         lines.append(f"Expected: {first.expected}")
         for key, value in first.observed.items():
-            text = json.dumps(value, ensure_ascii=False)
-            lines.append(f"{key.replace('_', ' ').capitalize()}: {text[:800]}")
+            lines.append(f"{key.replace('_', ' ').capitalize()}: {_observed_text(value)}")
         lines.extend([f"Next step: {first.next_step}", ""])
     text = "\n".join(lines).strip()
     if len(text) > 12000:
         text = text[:11800].rsplit("\n", 1)[0] + "\nAdditional diagnoses are retained in the full report."
     return text
+
+
+def _observed_text(value: JsonValue) -> str:
+    """Show scalar text and named alternatives without JSON quoting or brackets."""
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+        text = ", ".join(str(item) for item in value) if value else "(none)"
+    else:
+        text = json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= 800 else text[:750] + " ... (see full diagnostic report)"
 
 
 def _subject(subject: dict[str, JsonValue]) -> str:
