@@ -75,39 +75,43 @@ structure and its causal graph. Display summaries are bounded; full evidence
 remains in the report. URL queries are redacted before identity calculation and
 serialization. Producers must omit credentials in other forms themselves.
 
-## Missing, unreadable, and malformed files
+## Filesystem failures and error context
 
-Wrap a required file's read and parse operation with `input_file` to report its
-purpose, path, asset, and a supported next step. The context preserves the original
-exception as its cause. It does not open files, choose paths, or make optional
-inputs required.
+`file_diagnostic(exception)` describes known filesystem exceptions using their
+native paths, error number, and bounded detail. It returns `None` for exceptions
+it cannot classify. It does not infer whether an input read, output write, cache
+operation, or subprocess launch failed. Its outcome is `unknown`, and its next
+step stays about the filesystem operation rather than assuming an asset workflow.
 
 ```python
-import json
-from pathlib import Path
-from aind_diagnostics import input_file
+from aind_diagnostics import file_diagnostic
 
-path = Path("recording/inventory.json")
-with input_file(path, role="recording inventory", asset="recording-123"):
-    inventory = json.loads(path.read_text(encoding="utf-8"))
+diagnostic = file_diagnostic(FileNotFoundError(2, "No such file", "/data/a.json"))
 ```
 
-Shared codes distinguish `files.missing`, `files.permission_denied`,
-`files.path_type`, and `files.invalid_format`. JSON and Unicode decoding errors
-are recognized within a read context. Other parsers can declare their specific
-exception types through `malformed_errors=(MyParserError,)`. Do this only around
-the parser call: an arbitrary `ValueError` elsewhere does not establish that a
-file is malformed. File content and parser exception messages are omitted from
-reports; JSON failures retain their line and column. Source-specific schema
-expectations and corrective actions remain the caller's responsibility through
-`expected` and `next_step`.
+Use `error_context` to annotate where an exception surfaced. The original
+exception object and type are preserved, so existing handlers and fallback paths
+still work. Nested annotations appear in `exception.diagnostic_context`, ordered
+from the innermost scope outward. Existing diagnostic reports are left unchanged.
+Execution hosts can retain these scopes alongside a report as evidence; a scope
+is not a claim about which file or operation failed.
 
-Execution hosts can call `file_diagnostic(exception)` for unannotated filesystem
-failures. Without a declared read or write operation, the result leaves the
-outcome unknown and does not assume that the failing path is an input. For
-example, a missing output directory must not be reported as a broken data asset.
-Unknown exception types return `None` for the host's ordinary unexpected-error
-reporting. Neither helper probes the filesystem or retries an operation.
+```python
+from aind_diagnostics import error_context
+
+with error_context(path="recording/inventory.json", role="recording inventory"):
+    inventory = load_inventory()
+```
+
+Context values must be JSON-compatible. URL queries are redacted in context and
+diagnostics. The classifier retains bounded filesystem exception text, so callers
+must avoid putting credentials or file contents in custom exception messages.
+Neither helper performs IO, retries, path selection, or format validation.
+
+Parsing and schema expectations belong at the reader that knows the format.
+A JSON reader can catch `json.JSONDecodeError`, report its line and column, and
+raise `DiagnosticError` with a format-specific expectation and remedy. A broad
+context must not turn an arbitrary `ValueError` into a malformed-input diagnosis.
 
 ## Integration
 

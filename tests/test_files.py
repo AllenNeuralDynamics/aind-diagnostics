@@ -1,55 +1,31 @@
-"""File readers retain context without guessing blame or copying source data."""
+"""Classification states observed facts rather than guessing intent."""
 
 import json
 
 import pytest
 
-from aind_diagnostics import DiagnosticError, file_diagnostic, input_file
+from aind_diagnostics import Diagnostic, DiagnosticError, DiagnosticReport, error_context, file_diagnostic
 
 
-def test_required_missing_file_retains_role_path_asset_and_original_cause(tmp_path):
-    path = tmp_path / "inventory.json"
-    with pytest.raises(DiagnosticError) as caught, input_file(path, role="recording inventory", asset="raw-123"):
-        path.read_text()
-    diagnostic = caught.value.diagnostic_report["diagnostics"][0]
-    assert diagnostic["code"] == "files.missing"
-    assert diagnostic["subject"] == {"asset": "raw-123", "path": str(path), "role": "recording inventory"}
-    assert diagnostic["observed"]["operation"] == "read"
-    assert isinstance(caught.value.__cause__, FileNotFoundError)
-    assert "recording inventory" in str(caught.value)
+def test_missing_path_without_filename_retains_the_only_actionable_detail():
+    error = FileNotFoundError("registration is missing reg_0GenericAffine.mat in /data/registration")
+    diagnosis = file_diagnostic(error)
+    assert diagnosis.code == "files.missing"
+    assert "reg_0GenericAffine.mat" in diagnosis.observed["detail"]
+    assert diagnosis.subject == {}
+    assert diagnosis.outcome == "unknown"
 
 
-def test_decoder_failure_reports_location_without_source_payload(tmp_path):
-    path = tmp_path / "metadata.json"
-    path.write_text('{\n"password": "private value",\n broken\n}')
-    with pytest.raises(DiagnosticError) as caught, input_file(path, role="acquisition metadata"):
-        json.loads(path.read_text())
-    wire = caught.value.diagnostic_report
-    assert wire["diagnostics"][0]["code"] == "files.invalid_format"
-    assert wire["diagnostics"][0]["observed"]["line"] == 3
-    assert "private value" not in json.dumps(wire)
-    assert "password" not in json.dumps(wire)
-    assert isinstance(caught.value.__cause__, json.JSONDecodeError)
-
-
-def test_permissions_are_unknown_and_not_called_missing(tmp_path):
-    path = tmp_path / "processing.json"
-    error = PermissionError(13, "denied", str(path))
-    diagnostic = file_diagnostic(error, operation="read", role="metadata")
-    assert diagnostic.code == "files.permission_denied"
-    assert diagnostic.outcome == "unknown"
-    assert "missing" not in diagnostic.message
-
-
-def test_boundary_fallback_does_not_mistake_missing_output_parent_for_bad_input():
-    error = FileNotFoundError(2, "missing parent", "/results/probe/file.npy")
-    diagnostic = file_diagnostic(error)
-    assert diagnostic.code == "files.missing"
-    assert diagnostic.outcome == "unknown"
-    assert "input" not in diagnostic.message
-    assert "producer" not in diagnostic.next_step
-    output = file_diagnostic(error, operation="write")
-    assert "output" in output.next_step
+def test_context_cannot_turn_an_output_failure_into_an_input_failure():
+    error = PermissionError(13, "output denied", "/results/temporary.npy")
+    with pytest.raises(PermissionError) as caught, error_context(path="/data/metadata.json", role="metadata"):
+        raise error
+    assert caught.value is error
+    diagnosis = file_diagnostic(error)
+    assert diagnosis.subject["path"] == "/results/temporary.npy"
+    assert "read" not in diagnosis.observed and "operation" not in diagnosis.observed
+    assert "asset" not in diagnosis.next_step and "input" not in diagnosis.message
+    assert error.diagnostic_context == ({"path": "/data/metadata.json", "role": "metadata"},)
 
 
 @pytest.mark.parametrize(
@@ -59,43 +35,57 @@ def test_wrong_path_type_has_its_own_diagnosis(error):
     assert file_diagnostic(error).code == "files.path_type"
 
 
-def test_encoding_and_explicit_parser_errors_do_not_copy_exception_payloads():
-    with pytest.raises(DiagnosticError) as caught, input_file("a.csv"):
-        b"\xffprivate-data".decode("utf-8")
-    assert "private-data" not in json.dumps(caught.value.diagnostic_report)
+def test_algorithm_and_parser_errors_are_not_classified_as_filesystem_failures():
+    for error in (
+        ValueError("algorithm failed"),
+        TypeError("bug"),
+        json.JSONDecodeError("bad", "private data", 0),
+        OSError(5, "IO"),
+    ):
+        assert file_diagnostic(error) is None
+        with pytest.raises(type(error)) as caught, error_context(path="a.npy"):
+            raise error
+        assert caught.value is error
 
-    class SchemaFailure(ValueError):
-        pass
 
-    with pytest.raises(DiagnosticError) as caught, input_file("a.csv", malformed_errors=(SchemaFailure,)):
-        raise SchemaFailure("entire source row including a secret")
-    assert caught.value.diagnostic_report["diagnostics"][0]["code"] == "files.invalid_format"
-    assert "secret" not in json.dumps(caught.value.diagnostic_report)
+def test_nested_context_preserves_both_scopes_without_guessing_which_one_failed():
+    error = FileNotFoundError(2, "missing dependency", "/data/b.json")
+    with pytest.raises(FileNotFoundError), error_context(role="discovery"), error_context(path="/data/a.json"):
+        raise error
+    assert error.diagnostic_context == ({"path": "/data/a.json"}, {"role": "discovery"})
+    assert file_diagnostic(error).subject["path"] == "/data/b.json"
 
 
-def test_arbitrary_value_errors_and_transient_io_errors_are_not_reclassified():
-    error = ValueError("algorithm failed")
-    with pytest.raises(ValueError) as caught, input_file("a.npy"):
+def test_existing_diagnostic_is_annotated_without_changing_its_report():
+    report = DiagnosticReport(
+        diagnostics=(
+            Diagnostic(
+                code="test.check",
+                message="Invalid schema",
+                expected="Valid schema",
+                observed={},
+                next_step="Fix schema",
+            ),
+        )
+    )
+    error = DiagnosticError(report)
+    with pytest.raises(DiagnosticError) as caught, error_context(path="a.json"):
         raise error
     assert caught.value is error
-    assert file_diagnostic(json.JSONDecodeError("invalid", "source", 0)) is None
-    assert file_diagnostic(OSError(5, "IO failure", "/data/a")) is None
+    assert error.diagnostic_report == report.to_dict()
+    assert error.diagnostic_context == ({"path": "a.json"},)
 
 
-def test_nested_context_keeps_specific_report_and_both_paths():
-    with (
-        pytest.raises(DiagnosticError) as caught,
-        input_file("/data/asset", role="histology"),
-        input_file("/data/asset/processing.json", role="processing metadata"),
-    ):
-        raise FileNotFoundError(2, "missing", "/data/asset/processing.json")
-    assert caught.value.diagnostic_report["diagnostics"][0]["subject"]["role"] == "processing metadata"
+def test_context_and_filesystem_details_redact_url_queries():
+    error = FileNotFoundError("Missing https://host/object?token=secret")
+    with pytest.raises(FileNotFoundError), error_context(source="https://host/asset?token=secret"):
+        raise error
+    assert "secret" not in json.dumps(error.diagnostic_context)
+    assert "secret" not in json.dumps(file_diagnostic(error).to_dict())
 
 
-def test_path_redaction_and_actual_failing_path_override_container_context():
-    error = FileNotFoundError(2, "missing", "/data/asset/processing.json")
-    diagnosis = file_diagnostic(error, "/data/asset", role="histology", operation="read")
-    assert diagnosis.subject["path"] == "/data/asset/processing.json"
-    assert diagnosis.observed["requested_path"] == "/data/asset"
-    diagnosis = file_diagnostic(error, "https://host/asset?token=secret", operation="read")
-    assert "secret" not in json.dumps(diagnosis.to_dict())
+def test_filesystem_detail_is_bounded_and_retains_native_path():
+    error = FileNotFoundError(2, "x" * 10000, "/data/actual.json")
+    diagnosis = file_diagnostic(error)
+    assert len(diagnosis.observed["detail"]) <= 2000
+    assert diagnosis.subject["path"] == "/data/actual.json"
