@@ -6,11 +6,22 @@ import hashlib
 import json
 import math
 import re
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationInfo, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from typing_extensions import Self
+
+from ._immutable import freeze_json
 
 DIAGNOSTIC_VERSION: Final = "1.0.0"
 Outcome = Literal["failed", "unknown", "unsupported", "blocked"]
@@ -37,13 +48,19 @@ def safe_value(value: Any) -> Any:
 class _Model(BaseModel):
     """Validate producer and receiver data through the same JSON contract."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", validate_default=True)
 
     @model_validator(mode="before")
     @classmethod
     def _sanitize(cls, value: Any) -> Any:
         """Sanitize before computing identities or explaining evidence."""
         return safe_value(value)
+
+    @field_validator("*", mode="after")
+    @classmethod
+    def _freeze_fields(cls, value: Any) -> Any:
+        """Protect nested evidence as well as top-level model assignments."""
+        return freeze_json(value)
 
 
 class Diagnostic(_Model):
@@ -143,7 +160,7 @@ def _render(diagnostics: tuple[Diagnostic, ...]) -> str:
     """Group root causes while retaining every affected subject in JSON."""
     groups: dict[str, list[Diagnostic]] = defaultdict(list)
     for diagnostic in diagnostics:
-        if diagnostic.caused_by:
+        if diagnostic.caused_by and diagnostic.outcome == "blocked":
             continue
         key = json.dumps(
             [
@@ -164,7 +181,9 @@ def _render(diagnostics: tuple[Diagnostic, ...]) -> str:
         first = entries[0]
         lines.append(f"{first.severity.upper()}: {first.message}")
         lines.append(f"Diagnostic code: {first.code}")
-        subjects = sorted({_subject(entry.subject) for entry in entries})
+        locations = {json.dumps(entry.subject, sort_keys=True): _subject(entry.subject) for entry in entries}
+        counts = Counter(locations.values())
+        subjects = sorted(identity if counts[label] > 1 else label for identity, label in locations.items())
         lines.append(f"Affected ({len(subjects)}):")
         lines.extend(f"  - {subject}" for subject in subjects[:5])
         if len(subjects) > 5:
@@ -192,15 +211,29 @@ def _observed_text(value: JsonValue) -> str:
 
 def _subject(subject: dict[str, JsonValue]) -> str:
     """Prefer authorable locations over internal inventory hashes."""
-    location = "/".join(str(subject[key]) for key in ("recording", "collection") if subject.get(key))
-    location = location or "/".join(str(subject[key]) for key in ("asset", "path") if subject.get(key)) or "run"
+    used = set()
+    primary = [key for key in ("recording", "collection") if subject.get(key)]
+    if not primary:
+        primary = [key for key in ("asset", "path") if subject.get(key)]
+    used.update(primary)
+    location = "/".join(str(subject[key]) for key in primary)
+    if not location and any(subject.get(key) is not None for key in ("row", "column", "layer")):
+        location = "run"
     if subject.get("row") is not None:
         location += f" row {subject['row']}"
+        used.add("row")
     if subject.get("column"):
         location += f" ({subject['column']})"
+        used.add("column")
     if subject.get("layer"):
         location += f" layer {subject['layer']}"
-    return location
+        used.add("layer")
+    extras = ", ".join(
+        f"{key}={json.dumps(value, ensure_ascii=False, sort_keys=True)}"
+        for key, value in sorted(subject.items())
+        if key not in used and value is not None
+    )
+    return (f"{location} [{extras}]" if location and extras else location or extras) or "run"
 
 
 def validate_report(report: Any) -> dict[str, Any]:
@@ -213,22 +246,34 @@ def validate_report(report: Any) -> dict[str, Any]:
 
 
 def combined_report(reports: list[dict[str, Any]]) -> dict[str, Any]:
-    """Combine report graphs and explanations; later facts replace earlier keys.
+    """Combine compatible report graphs and explanations without overwriting evidence.
 
-    Orchestrators should keep per-worker reports alongside this aggregate when
-    the same fact key describes different jobs. The aggregate is for display.
+    Identical entries and facts are deduplicated. Conflicting definitions or
+    facts raise ValueError; keep independent worker reports when their scopes
+    differ rather than interpreting their domain-specific facts here.
     """
-    diagnostics, facts, summaries = {}, {}, []
+    diagnostics: dict[str, Any] = {}
+    facts: dict[str, Any] = {}
+    summaries = []
     for report in reports:
         checked = validate_report(report)
-        diagnostics.update({entry["id"]: entry for entry in checked["diagnostics"]})
-        facts.update(checked["facts"])
+        for entry in checked["diagnostics"]:
+            _merge_value(diagnostics, entry["id"], entry, "diagnostic ID")
+        for key, value in checked["facts"].items():
+            _merge_value(facts, key, value, "fact key")
         summaries.append(checked["summary"])
     return DiagnosticReport(
         diagnostics=tuple(Diagnostic.model_validate(entry) for entry in diagnostics.values()),
         facts=facts,
         summary="\n\n".join(dict.fromkeys(summaries))[:16000],
     ).to_dict()
+
+
+def _merge_value(values: dict[str, Any], key: str, value: Any, kind: str) -> None:
+    """Require exact JSON equality, including Boolean versus numeric values."""
+    if key in values and json.dumps(values[key], sort_keys=True) != json.dumps(value, sort_keys=True):
+        raise ValueError(f"Conflicting {kind}: {key}")
+    values[key] = value
 
 
 class DiagnosticError(ValueError):
