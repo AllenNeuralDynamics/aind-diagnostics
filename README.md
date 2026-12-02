@@ -75,6 +75,40 @@ structure and its causal graph. Display summaries are bounded; full evidence
 remains in the report. URL queries are redacted before identity calculation and
 serialization. Producers must omit credentials in other forms themselves.
 
+## Missing, unreadable, and malformed files
+
+Wrap a required file's read and parse operation with `input_file` to report its
+purpose, path, asset, and a supported next step. The context preserves the original
+exception as its cause. It does not open files, choose paths, or make optional
+inputs required.
+
+```python
+import json
+from pathlib import Path
+from aind_diagnostics import input_file
+
+path = Path("recording/inventory.json")
+with input_file(path, role="recording inventory", asset="recording-123"):
+    inventory = json.loads(path.read_text(encoding="utf-8"))
+```
+
+Shared codes distinguish `files.missing`, `files.permission_denied`,
+`files.path_type`, and `files.invalid_format`. JSON and Unicode decoding errors
+are recognized within a read context. Other parsers can declare their specific
+exception types through `malformed_errors=(MyParserError,)`. Do this only around
+the parser call: an arbitrary `ValueError` elsewhere does not establish that a
+file is malformed. File content and parser exception messages are omitted from
+reports; JSON failures retain their line and column. Source-specific schema
+expectations and corrective actions remain the caller's responsibility through
+`expected` and `next_step`.
+
+Execution hosts can call `file_diagnostic(exception)` for unannotated filesystem
+failures. Without a declared read or write operation, the result leaves the
+outcome unknown and does not assume that the failing path is an input. For
+example, a missing output directory must not be reported as a broken data asset.
+Unknown exception types return `None` for the host's ordinary unexpected-error
+reporting. Neither helper probes the filesystem or retries an operation.
+
 ## Integration
 
 Scientific libraries depend only on this package and Pydantic. Execution hosts

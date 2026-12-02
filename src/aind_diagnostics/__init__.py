@@ -2,6 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from .files import file_diagnostic, input_file
 from .models import (
     DIAGNOSTIC_VERSION,
     Diagnostic,
@@ -22,6 +23,8 @@ __all__ = [
     "Outcome",
     "ReportedFailure",
     "combined_report",
+    "file_diagnostic",
+    "input_file",
     "safe_value",
     "validate_report",
 ]
