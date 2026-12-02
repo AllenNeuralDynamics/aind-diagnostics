@@ -54,10 +54,20 @@ that the software cannot handle, and `blocked` when another failed check prevent
 evaluation. A blocked diagnostic links to its prerequisites through `caused_by`.
 
 Construct a report containing both causes and consequences. Reports reject
-repeated IDs, missing references, and cycles. Their text groups root causes and
-lists affected inputs; their JSON retains every diagnostic. `diagnostic.updated(...)`
+repeated IDs, missing references, and cycles. Their text groups equivalent
+diagnoses and lists affected inputs; only blocked cascades with a reported cause
+are omitted. A causal link does not hide an independently actionable failure.
+Subjects can use arbitrary JSON fields; the default renderer includes them even
+when it also recognizes a path or collection. Their JSON retains every
+diagnostic. `diagnostic.updated(...)`
 validates changes and recomputes the ID when evidence changes. Pydantic's
 `model_copy(update=...)` skips validation and should not be used for this purpose.
+
+Stored JSON values are recursively immutable, including nested dictionaries and
+lists in observations, subjects, evidence, and report facts. This keeps IDs and
+generated summaries consistent with their evidence. `to_dict()` and
+`model_dump()` return detached, ordinary JSON containers that callers can edit.
+Build a new report when its facts change.
 
 One report holds up to 2,000 diagnostics. A generated explanation is at most
 12,000 characters; an explanation supplied by a producer can be up to 16,000.
@@ -80,8 +90,11 @@ serialization. Producers must omit credentials in other forms themselves.
 Scientific libraries depend only on this package and Pydantic. Execution hosts
 can catch `DiagnosticError` or inspect an exception's `diagnostic_report`
 attribute. `ReportedFailure` carries a validated report received from another
-process. `combined_report` provides a display aggregate; keep individual worker
-reports when facts with the same key refer to different jobs.
+process. `combined_report` combines compatible reports and deduplicates identical
+entries and facts. It raises `ValueError` when the same ID has different
+definitions or the same fact key has different values, rather than silently
+selecting one report. Keep individual worker reports when their facts describe
+different jobs; this package cannot infer how those facts should be merged.
 
 Code Ocean report files and exception rendering belong in
 `aind-code-ocean-pipeline-utils[diagnostics]`. Fetching reports from remote
